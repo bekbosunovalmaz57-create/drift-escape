@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Drift Escape</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;user-select:none;-webkit-user-select:none}
+html,body{height:100%;overflow:hidden;background:#8fd3ff;font:700 15px system-ui,sans-serif;color:#fff;touch-action:none}
+canvas{display:block}
+#hud{position:fixed;top:0;left:0;right:0;padding:calc(10px + env(safe-area-inset-top)) 12px 0;display:flex;flex-wrap:wrap;gap:6px 10px;justify-content:space-between;align-items:center;pointer-events:none;text-shadow:0 2px 0 #0007}
+.chip{background:#17213ad0;border-radius:10px;padding:6px 11px}
+#stars{color:#ffd23f;font-size:20px;letter-spacing:2px}
+#bar{width:100%;max-width:320px;height:12px;margin:0 auto;background:#17213ad0;border-radius:6px;overflow:hidden}
+#hp{height:100%;width:100%;background:#4be37a}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;background:#17213aaa;text-align:center;padding:20px}
+h1{font:italic 900 clamp(46px,13vw,104px)/.95 Impact,system-ui,sans-serif;text-shadow:5px 5px 0 #ff4d5e,-3px -3px 0 #2fc6ff}
+button{font:900 22px system-ui,sans-serif;border:0;border-radius:14px;padding:15px 52px;background:#ffd23f;color:#17213a;box-shadow:0 5px 0 #b88a00;cursor:pointer}
+.touch{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom));width:96px;height:96px;padding:0;border-radius:50%;background:#ffffffaa;box-shadow:none;font-size:36px;touch-action:none}
+#L{left:20px}#R{right:20px}
+.hide{display:none!important}
+@media(hover:hover) and (pointer:fine){.touch{display:none}}
+</style>
+</head>
+<body>
+<div id="hud" class="hide">
+<div class="chip">Score <span id="sc">0</span></div>
+<div class="chip" id="stars"></div>
+<div class="chip">🪙 <span id="co">0</span></div>
+<div id="bar"><div id="hp"></div></div>
+</div>
+<button class="touch hide" id="L" aria-label="Steer left">◀</button>
+<button class="touch hide" id="R" aria-label="Steer right">▶</button>
+<div class="screen" id="start">
+<h1>Drift Escape</h1>
+<p>Steer with A / D, arrow keys or touch buttons</p>
+<button id="play">PLAY</button>
+</div>
+<div class="screen hide" id="over">
+<h1>Busted!</h1>
+<p id="res"></p>
+<button id="again">Restart</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+if(!window.THREE){document.querySelector('#start p').textContent='Three.js failed to load. Check your internet connection and reload.';throw 0}
+const $=id=>document.getElementById(id),rnd=(a,b)=>a+Math.random()*(b-a),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),mod=(a,n)=>((a%n)+n)%n;
+const B=60,N=5,L=B*N;
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x8fd3ff);scene.fog=new THREE.Fog(0x8fd3ff,130,230);
+const camera=new THREE.PerspectiveCamera(45,1,1,500);
+function resize(){renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+scene.add(new THREE.HemisphereLight(0xffffff,0x778866,.75));
+const sun=new THREE.DirectionalLight(0xfff2d0,.8);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-80,right:80,top:80,bottom:-80,near:10,far:220});sun.shadow.bias=-.0005;
+scene.add(sun,sun.target);
+
+const mats={},M=c=>mats[c]||(mats[c]=new THREE.MeshLambertMaterial({color:c}));
+const boxG=new THREE.BoxGeometry(1,1,1),cylG=new THREE.CylinderGeometry(.5,.5,1,10),coneG=new THREE.ConeGeometry(.5,1,7);
+function mesh(parent,g,c,sx,sy,sz,x,y,z,cast=true){
+ const m=new THREE.Mesh(g,typeof c=='number'?M(c):c);m.scale.set(sx,sy,sz);m.position.set(x,y,z);
+ m.castShadow=cast;m.receiveShadow=true;parent.add(m);return m}
+
+// City: each tile is 60x60. Roads run along its first 18 units on both axes.
+const tiles=[];
+function makeTile(i,j){
+ const g=new THREE.Group(),t={g,i,j,ix:null,iz:null,walls:[],props:[]};scene.add(g);
+ const flat=(c,w,d,x,z,y)=>mesh(g,boxG,c,w,.2,d,x,y,z,false);
+ flat(0x555c6b,60,60,30,30,-.15);
+ flat(0xd9d4c7,42,42,39,39,0);
+ for(let k=21;k<60;k+=7){flat(0xffd23f,.5,3.5,9,k,0);flat(0xffd23f,3.5,.5,k,9,0)}
+ for(let k=2;k<18;k+=3.4){flat(0xffffff,1.6,3,k,20,.02);flat(0xffffff,3,1.6,20,k,.02)}
+ const tree=(x,z)=>{mesh(g,cylG,0x8a5a3b,1,3,1,x,1.5,z);mesh(g,coneG,0x3fae5a,5,5,5,x,5,z);mesh(g,coneG,0x58c46b,3.8,4,3.8,x,7,z)};
+ const wall=(x,z,w,d)=>t.walls.push({x0:x-w/2,x1:x+w/2,z0:z-d/2,z1:z+d/2});
+ if((i*3+j*7)%6==2){
+  flat(0x86d36a,34,34,39,39,.08);
+  for(const [x,z] of [[29,29],[49,29],[29,49],[49,49],[39,39]]){tree(x,z);wall(x,z,1.6,1.6)}
+ }else{
+  const cols=[0xff8a65,0x4fc3f7,0xffd54f,0xba9cf0,0x81c784,0xf48fb1,0xeeeeee];
+  for(const x of [31,47])for(const z of [31,47]){
+   const h=rnd(6,19),c=cols[Math.random()*cols.length|0];
+   mesh(g,boxG,c,13,h,13,x,h/2,z);mesh(g,boxG,0x39415a,13.6,.8,13.6,x,h+.4,z);
+   mesh(g,boxG,0x9fdcff,13.2,1.4,13.2,x,h*.35,z,false);mesh(g,boxG,0x9fdcff,13.2,1.4,13.2,x,h*.68,z,false);
+   mesh(g,boxG,0xbfc5d2,4,1.5,3,x+2,h+1.5,z-2);wall(x,z,13,13)}
+ }
+ const prop=(x,z,kind)=>{
+  const p=new THREE.Group();p.position.set(x,0,z);g.add(p);
+  if(kind==0){mesh(p,coneG,0xff7a1a,1.6,2.2,1.6,0,1.1,0);mesh(p,boxG,0xffffff,.9,.3,.9,0,1,0)}
+  else if(kind==1)mesh(p,boxG,0xc28a4a,1.8,1.8,1.8,0,.9,0);
+  else if(kind==2){mesh(p,cylG,0x39415a,.4,7,.4,0,3.5,0);mesh(p,boxG,0xfff3a0,1.6,.6,1.6,0,7,0)}
+  else tree(0,0),p.add(...g.children.splice(-3));
+  t.props.push({o:p,x,z,c:[0xff7a1a,0xc28a4a,0xfff3a0,0x3fae5a][kind]})};
+ prop(20,20,2);prop(58,20,2);prop(20,58,2);
+ prop(22,rnd(30,50),3);prop(rnd(30,50),22,3);
+ prop(rnd(1,3),rnd(24,56),0);prop(rnd(24,56),rnd(15,17),0);prop(rnd(14,17),rnd(24,56),1);
+ return t}
+for(let i=0;i<N;i++)for(let j=0;j<N;j++)tiles.push(makeTile(i,j));
+const tileAt=(x,z)=>tiles[mod(Math.floor(x/B),N)*N+mod(Math.floor(z/B),N)];
+function updateTiles(px,pz){
+ for(const t of tiles){
+  const ix=t.i+N*Math.round((px/B-.5-t.i)/N),iz=t.j+N*Math.round((pz/B-.5-t.j)/N);
+  if(ix!==t.ix||iz!==t.iz){t.ix=ix;t.iz=iz;t.g.position.set(ix*B,0,iz*B);for(const p of t.props)p.o.visible=true}
+ }
+}
+function wallAt(x,z,r){
+ const t=tileAt(x,z),lx=mod(x,B),lz=mod(z,B);
+ for(const w of t.walls){
+  const dx=lx-clamp(lx,w.x0,w.x1),dz=lz-clamp(lz,w.z0,w.z1),d=Math.hypot(dx,dz);
+  if(d<r){
+   if(d>.001)return{nx:dx/d,nz:dz/d,push:r-d};
+   const a=lx-w.x0,b=w.x1-lx,c=lz-w.z0,e=w.z1-lz,m=Math.min(a,b,c,e);
+   return{nx:m==a?-1:m==b?1:0,nz:m==a||m==b?0:m==c?-1:1,push:m+r}}
+ }
+ return null}
+
+// Cars
+function makeCar(color,police){
+ const g=new THREE.Group();
+ mesh(g,boxG,color,3,1,5.4,0,1.1,0);
+ mesh(g,boxG,police?0xffffff:color,2.6,.9,2.6,0,2,-.4);
+ mesh(g,boxG,0x22304f,2.7,.6,2.2,0,2,-.4);
+ for(const x of [-1.5,1.5])for(const z of [-1.7,1.7])mesh(g,boxG,0x1d1f27,.6,1.2,1.3,x,.65,z);
+ for(const x of [-.9,.9]){mesh(g,boxG,0xfff6b0,.6,.3,.1,x,1.2,2.72);mesh(g,boxG,0xff3344,.6,.3,.1,x,1.2,-2.72)}
+ let lights;
+ if(police)lights=[-.6,.6].map(x=>{const m=mesh(g,boxG,new THREE.MeshBasicMaterial(),1.1,.45,.7,x,2.7,-.4);return m.material});
+ else if(color==0xff3b4e){mesh(g,boxG,0xffffff,.7,.05,5.45,0,1.62,0);mesh(g,boxG,0x17213a,3.2,.25,.8,0,2,-2.6)}
+ scene.add(g);
+ return{g,lights,x:0,z:0,h:0,vx:0,vz:0,hp:2,cd:0,knock:0}}
+const player=makeCar(0xff3b4e),cops=[],traffic=[],coins=[];
+for(let i=0;i<14;i++)traffic.push(makeCar([0x4a8cff,0xffffff,0x9b6bff,0x2ec4a6,0xffa630][i%5]));
+const coinG=new THREE.CylinderGeometry(1.3,1.3,.35,14);coinG.rotateX(Math.PI/2);
+const coinM=new THREE.MeshLambertMaterial({color:0xffcc00,emissive:0x665000});
+for(let i=0;i<36;i++){const m=new THREE.Mesh(coinG,coinM);m.castShadow=true;scene.add(m);coins.push(m)}
+function roadPoint(min,max){
+ const a=rnd(0,7),d=rnd(min,max),x=player.x+Math.sin(a)*d,z=player.z+Math.cos(a)*d;
+ return Math.random()<.5?{x:Math.floor(x/B)*B+(Math.random()<.5?5:13),z,axis:1}:{x,z:Math.floor(z/B)*B+(Math.random()<.5?5:13),axis:0}}
+function placeTraffic(c,min){
+ const p=roadPoint(min,130),dir=mod(p.axis?p.x:p.z,B)<9?1:-1;
+ c.x=p.x;c.z=p.z;c.h=p.axis?(dir>0?0:Math.PI):dir*Math.PI/2;c.speed=rnd(9,15);c.knock=0;c.vx=c.vz=0}
+function placeCoin(m,min){const p=roadPoint(min,120);m.position.set(p.x,2,p.z)}
+
+// Effects and skid marks
+const parts=[];let pi=0;
+for(let i=0;i<240;i++){const m=new THREE.Mesh(boxG,new THREE.MeshBasicMaterial({transparent:true,depthWrite:false}));m.visible=false;scene.add(m);parts.push({m,life:0})}
+function fx(x,y,z,color,n,spread,size,life,grav=0,grow=0){
+ while(n--){const p=parts[pi=(pi+1)%parts.length];
+  p.m.position.set(x,y,z);p.m.material.color.setHex(color);p.m.visible=true;
+  Object.assign(p,{vx:rnd(-spread,spread),vy:rnd(0,spread),vz:rnd(-spread,spread),life,max:life,size:size*rnd(.7,1.3),grav,grow})}}
+const SK=1600,skids=new THREE.InstancedMesh(new THREE.PlaneGeometry(.55,1).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0x15161c,transparent:true,opacity:.55,depthWrite:false}),SK);
+skids.frustumCulled=false;scene.add(skids);
+const dummy=new THREE.Object3D();let si=0,lastSkid=null;
+function skid(x,z,x2,z2){
+ dummy.position.set((x+x2)/2,.13,(z+z2)/2);dummy.rotation.y=Math.atan2(x2-x,z2-z);dummy.scale.set(1,1,Math.hypot(x2-x,z2-z)+.15);
+ dummy.updateMatrix();skids.setMatrixAt(si,dummy.matrix);si=(si+1)%SK;skids.instanceMatrix.needsUpdate=true}
+
+// Game state
+let state='menu',time,score,money,hp,heat,level,shake,spawnT;
+const keys={},touch={L:0,R:0};
+function best(v){try{if(v!==undefined)localStorage.setItem('driftEscapeBest',v);return +localStorage.getItem('driftEscapeBest')||0}catch(e){return v||0}}
+function addCop(){const c=makeCar(0x222838,true);placeCop(c);cops.push(c)}
+function placeCop(c){
+ const a=player.h+Math.PI+rnd(-1,1);
+ c.x=Math.floor((player.x+Math.sin(a)*75)/B)*B+9;c.z=player.z+Math.cos(a)*75;
+ c.h=Math.atan2(player.x-c.x,player.z-c.z);c.vx=c.vz=0;c.hp=2;c.g.visible=true;c.dead=0}
+function reset(){
+ time=score=money=heat=shake=spawnT=0;hp=100;level=1;lastSkid=null;
+ Object.assign(player,{x:9,z:30,h:Math.PI,vx:0,vz:-20,cd:0});
+ for(const t of tiles)t.ix=null;updateTiles(9,30);
+ cops.splice(0).forEach(c=>scene.remove(c.g));
+ addCop();addCop();
+ cops.forEach((c,i)=>{c.x=i?13:5;c.z=62+i*10;c.h=Math.PI});
+ traffic.forEach(c=>placeTraffic(c,45));coins.forEach(c=>placeCoin(c,20));
+ coins.slice(0,4).forEach((c,i)=>c.position.set(9,2,5-i*12));
+ parts.forEach(p=>{p.life=0;p.m.visible=false});
+ for(let i=0;i<SK;i++)skids.setMatrixAt(i,new THREE.Matrix4().makeScale(0,0,0));
+ skids.instanceMatrix.needsUpdate=true}
+function play(){reset();state='play';$('start').classList.add('hide');$('over').classList.add('hide');for(const id of ['hud','L','R'])$(id).classList.remove('hide')}
+function gameOver(){
+ state='over';const s=score|0,h=Math.max(s,best());best(h);
+ $('res').innerHTML=`Score ${s}<br>High score ${h}<br>Coins ${money}`;
+ $('over').classList.remove('hide');$('L').classList.add('hide');$('R').classList.add('hide');
+ fx(player.x,2,player.z,0xff7a1a,50,22,1.6,1.1,20)}
+$('play').onclick=$('again').onclick=play;
+addEventListener('keydown',e=>{keys[e.code]=1;if(e.code.startsWith('Arrow'))e.preventDefault();if(e.code=='Enter'&&state!='play'){e.preventDefault();play()}});
+addEventListener('keyup',e=>keys[e.code]=0);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=0;touch.L=touch.R=0});
+for(const k of ['L','R']){const b=$(k);
+ b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);touch[k]=1};
+ b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>touch[k]=0;
+ b.oncontextmenu=e=>e.preventDefault()}
+
+function damage(d){if(player.cd>0||state!='play')return;hp-=d;player.cd=.6;shake=Math.min(2,d/8)}
+function drive(c,steer,max,turn,grip,dt){
+ c.h+=steer*turn*dt;
+ const fx_=Math.sin(c.h),fz=Math.cos(c.h);
+ let f=c.vx*fx_+c.vz*fz,sx=c.vx-fx_*f,sz=c.vz-fz*f;
+ f+=(max-f)*Math.min(1,1.4*dt);
+ const k=Math.exp(-grip*dt);sx*=k;sz*=k;
+ c.vx=fx_*f+sx;c.vz=fz*f+sz;c.x+=c.vx*dt;c.z+=c.vz*dt;
+ return Math.hypot(sx,sz)}
+function hitWall(c,dt){
+ const w=wallAt(c.x,c.z,2);if(!w)return 0;
+ c.x+=w.nx*w.push;c.z+=w.nz*w.push;
+ const vn=c.vx*w.nx+c.vz*w.nz;
+ if(vn<0){c.vx-=1.4*vn*w.nx;c.vz-=1.4*vn*w.nz}
+ // nudge the nose along the wall so cars never stay stuck
+ let tx=-w.nz,tz=w.nx;if(tx*Math.sin(c.h)+tz*Math.cos(c.h)<0){tx=-tx;tz=-tz}
+ const d=Math.atan2(tx+w.nx*.5,tz+w.nz*.5)-c.h;
+ c.h+=Math.atan2(Math.sin(d),Math.cos(d))*Math.min(1,6*dt);
+ return Math.max(0,-vn)}
+function wreck(c,bonus){
+ c.dead=2.5;c.g.visible=false;score+=bonus;heat+=.35;shake=1.4;
+ fx(c.x,2,c.z,0xff7a1a,28,18,1.8,.9,15);fx(c.x,2,c.z,0xffe14d,16,24,.9,.7,25);fx(c.x,2,c.z,0x444450,14,7,2.5,1.4,-3,1.5)}
+function bump(a,b){
+ const dx=b.x-a.x,dz=b.z-a.z,d=Math.hypot(dx,dz);
+ if(d>4.2||d<.01)return null;
+ const nx=dx/d,nz=dz/d,o=(4.2-d)/2,v=(a.vx-b.vx)*nx+(a.vz-b.vz)*nz;
+ a.x-=nx*o;a.z-=nz*o;b.x+=nx*o;b.z+=nz*o;
+ if(v>0){a.vx-=nx*v*.7;a.vz-=nz*v*.7;b.vx+=nx*v*.7;b.vz+=nz*v*.7}
+ return{v,nx,nz,x:(a.x+b.x)/2,z:(a.z+b.z)/2}}
+const sync=c=>{c.g.position.set(c.x,0,c.z);c.g.rotation.y=c.h};
+
+function update(dt){
+ time+=dt;player.cd-=dt;
+ heat+=dt/30;level=Math.min(5,1+Math.floor(heat));
+ score+=dt*10*level;
+ const P=player;
+ const steer=((keys.KeyA||keys.ArrowLeft||touch.L)?1:0)-((keys.KeyD||keys.ArrowRight||touch.R)?1:0);
+ const slip=drive(P,steer,34,2.8,steer?2.3:4.5,dt);
+ const impact=hitWall(P,dt);
+ if(impact>10){damage(impact*.4);fx(P.x,1.5,P.z,0xffd23f,14,14,.4,.4,30)}
+ const s=Math.sin(P.h),co=Math.cos(P.h);
+ const wheels=[-1.4,1.4].map(o=>[P.x-s*1.8+co*o,P.z-co*1.8-s*o]);
+ if(slip>6){
+  score+=slip*dt*2;
+  if(lastSkid)wheels.forEach((w,i)=>skid(...lastSkid[i],...w));
+  for(const w of wheels)if(Math.random()<.5)fx(w[0],.6,w[1],0xf1f1f1,1,2,1,.7,-2,2.5);
+  lastSkid=wheels
+ }else lastSkid=null;
+ // smashable props
+ const t=tileAt(P.x,P.z),lx=mod(P.x,B),lz=mod(P.z,B);
+ for(const p of t.props)if(p.o.visible&&Math.hypot(p.x-lx,p.z-lz)<2.8){
+  p.o.visible=false;score+=25;heat+=.04;shake=Math.max(shake,.4);damage(2);
+  P.vx*=.9;P.vz*=.9;fx(P.x,2,P.z,p.c,12,13,.9,.8,30)}
+ // police
+ spawnT-=dt;
+ if(cops.length<level+1&&spawnT<=0){addCop();spawnT=3}
+ for(const c of cops){
+  if(c.dead){c.dead-=dt;if(c.dead<=0)placeCop(c);continue}
+  c.cd-=dt;
+  const dist=Math.hypot(P.x-c.x,P.z-c.z);
+  if(dist>150){placeCop(c);continue}
+  const lead=Math.min(.7,dist/60);
+  let d=Math.atan2(P.x+P.vx*lead-c.x,P.z+P.vz*lead-c.z)-c.h;d=Math.atan2(Math.sin(d),Math.cos(d));
+  let st=clamp(d*2,-1,1);
+  const blocked=a=>wallAt(c.x+Math.sin(c.h+a)*11,c.z+Math.cos(c.h+a)*11,2.5);
+  if(blocked(0))st=!blocked(.7)?1:!blocked(-.7)?-1:st||1;
+  drive(c,st,24+level*2.6,2+level*.15,4,dt);
+  if(hitWall(c,dt)>22){wreck(c,150);continue}
+  const h=bump(P,c);
+  if(h&&c.cd<=0&&h.v>4){
+   c.cd=.6;fx(h.x,1.8,h.z,0xffd23f,16,16,.4,.4,30);shake=Math.max(shake,.7);
+   const ram=h.v>12&&s*h.nx+co*h.nz>.55;
+   if(ram){damage(4);c.hp-=h.v>20?2:1}else damage(5+h.v*.35);
+   if(c.hp<=0)wreck(c,500)}
+  c.lights.forEach((m,i)=>m.color.setHex((time*6|0)%2==i?(i?0x2a6bff:0xff2233):0x333344))
+ }
+ const live=cops.filter(c=>!c.dead);
+ live.forEach((a,i)=>live.slice(i+1).forEach(b=>bump(a,b)));
+ // civilians
+ for(const c of traffic){
+  if(Math.hypot(P.x-c.x,P.z-c.z)>150)placeTraffic(c,80);
+  if(c.knock>0){
+   c.knock-=dt;c.x+=c.vx*dt;c.z+=c.vz*dt;c.h+=c.knock*3*dt;c.vx*=.97;c.vz*=.97;hitWall(c,dt);
+   if(c.knock<=0)placeTraffic(c,90)
+  }else{c.vx=Math.sin(c.h)*c.speed;c.vz=Math.cos(c.h)*c.speed;c.x+=c.vx*dt;c.z+=c.vz*dt}
+  for(const o of [P,...live]){
+   const h=bump(o,c);
+   if(h){c.knock=c.knock>0?c.knock:2.5;
+    if(o===P&&h.v>6&&P.cd<=0){damage(h.v*.3);score+=20;heat+=.04;fx(h.x,1.8,h.z,0xffd23f,12,14,.4,.4,30)}}}
+  sync(c)}
+ for(const m of coins){
+  const d=Math.hypot(m.position.x-P.x,m.position.z-P.z);
+  if(d<3.8){money++;score+=50;fx(m.position.x,2,m.position.z,0xffdd33,10,9,.5,.5,15);placeCoin(m,50)}
+  else if(d>140)placeCoin(m,60)}
+ if(hp<30&&Math.random()<.3)fx(P.x,2.5,P.z,0x555560,1,1.5,1.2,1,-5,2);
+ if(hp<=0){hp=0;gameOver()}
+ $('sc').textContent=score|0;$('co').textContent=money;
+ $('stars').textContent='★'.repeat(level)+'☆'.repeat(5-level);
+ $('hp').style.width=hp+'%';$('hp').style.background=hp>50?'#4be37a':hp>25?'#ffd23f':'#ff4d5e'}
+
+let last=performance.now(),zoom=1;
+const look=new THREE.Vector3();
+function loop(now){
+ requestAnimationFrame(loop);
+ const dt=Math.min(.033,(now-last)/1000);last=now;
+ const P=player;
+ if(state=='play')update(dt);
+ updateTiles(P.x,P.z);
+ sync(P);P.g.visible=state!='over';cops.forEach(sync);
+ for(const m of coins)m.rotation.y+=dt*3;
+ for(const p of parts)if(p.life>0){
+  p.life-=dt;p.vy-=p.grav*dt;const m=p.m;
+  m.position.x+=p.vx*dt;m.position.y=Math.max(.2,m.position.y+p.vy*dt);m.position.z+=p.vz*dt;
+  m.scale.setScalar(p.size*(1+p.grow*(1-p.life/p.max)));m.material.opacity=Math.max(0,p.life/p.max);
+  if(p.life<=0)m.visible=false}
+ zoom+=(1+Math.hypot(P.vx,P.vz)/150-zoom)*Math.min(1,2*dt);
+ const z=zoom*(camera.aspect<1?1.4:1);
+ look.lerp(new THREE.Vector3(P.x+P.vx*.25,0,P.z+P.vz*.25),Math.min(1,6*dt));
+ if(look.distanceTo(P.g.position)>60)look.set(P.x,0,P.z);
+ camera.position.set(look.x+18*z,66*z,look.z+44*z);camera.lookAt(look);
+ shake=Math.max(0,shake-dt*4);
+ camera.position.x+=rnd(-shake,shake);camera.position.y+=rnd(-shake,shake);
+ scene.fog.near=130*z;scene.fog.far=240*z;
+ sun.position.set(P.x+40,80,P.z+20);sun.target.position.set(P.x,0,P.z);
+ renderer.render(scene,camera)}
+reset();look.set(player.x,0,player.z);requestAnimationFrame(loop);
+</script>
+</body>
+</html>
